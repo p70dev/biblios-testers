@@ -257,7 +257,7 @@ class Clip:
         assert self.proc is not None
         self.proc.send_signal(signal.SIGINT)
         try:
-            self.proc.wait(timeout=30)
+            self.proc.wait(timeout=180)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             log.warning("recorder killed: %s may be truncated", self.path.name)
@@ -280,6 +280,11 @@ def _flatten(node: Any, acc: list[Element]) -> None:
     if frame and frame.get("width", 0) > 0 and (label or value):
         acc.append({"label": label, "value": value, "type": kind, "frame": frame})
     _flatten(node.get("children") or [], acc)
+
+
+def _env_list(name: str) -> list[str]:
+    """A comma-separated environment variable as a list, blanks dropped."""
+    return [part.strip() for part in os.environ.get(name, "").split(",") if part.strip()]
 
 
 def _centre(element: Element) -> tuple[int, int]:
@@ -321,7 +326,7 @@ def g_home(s: Session) -> None:
             s.shot(f"C{17 + n:02d}-category-{feeling.lower().replace(' ', '-')}", 5)
         return step
 
-    only = [f.strip() for f in os.environ.get("FEELINGS_ONLY", "").split(",") if f.strip()]
+    only = _env_list("FEELINGS_ONLY")
     for n, feeling in enumerate(FEELINGS):
         if only and feeling not in only:
             continue
@@ -380,7 +385,7 @@ def g_player(s: Session) -> None:
 
 
 def g_stories(s: Session) -> None:
-    only = [x.strip() for x in os.environ.get("STORIES_ONLY", "").split(",") if x.strip()]
+    only = _env_list("STORIES_ONLY")
     for sid, cid, story, title, premium in STORIES:
         if only and story not in only:
             continue
@@ -430,7 +435,7 @@ def main() -> int:
     s.seed()
     s.launch(15)
     s.shot("00-seeded-launch", 0)
-    wanted = [g.strip() for g in os.environ.get("GROUPS", "").split(",") if g.strip()] or list(GROUPS)
+    wanted = _env_list("GROUPS") or list(GROUPS)
     for name in wanted:
         log.info("== %s", name)
         s.attempt(f"group-{name}", lambda name=name: GROUPS[name](s))
