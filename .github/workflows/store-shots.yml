@@ -23,6 +23,12 @@ on:
       groups:
         description: Capture groups, comma-separated (empty = all)
         default: ""
+      feelings_only:
+        description: Feelings to capture in the home group (empty = all)
+        default: ""
+      stories_only:
+        description: Story ids to capture in the stories group (empty = all)
+        default: ""
 
 permissions:
   contents: read
@@ -74,6 +80,8 @@ jobs:
           APP_ID: ${{ inputs.app_id }}
           DEVICE_NAME: ${{ matrix.device }}
           GROUPS: ${{ inputs.groups }}
+          FEELINGS_ONLY: ${{ inputs.feelings_only }}
+          STORIES_ONLY: ${{ inputs.stories_only }}
         run: python3 "${{ inputs.script }}"
       - name: Encrypt results
         if: always()

@@ -32,6 +32,8 @@ PLAYLISTS = [
     ("Before sleep", ["010", "003", "006", "011"]),
     ("Courage", ["002", "009", "007"]),
 ]
+# Order of the feeling picker carousel (it differs from the Home row).
+PICKER = ["Overwhelmed", "Afraid", "Heartbroken", "Forgiveness", "Lost", "Hold On", "Fresh Start", "Grateful"]
 FEELINGS = ["Overwhelmed", "Afraid", "Hold On", "Heartbroken", "Forgiveness", "Lost", "Fresh Start", "Grateful"]
 # Story pages: (shot id, clip id, story id, title, premium). Premium stories stop at 90 s.
 STORIES = [
@@ -42,7 +44,7 @@ STORIES = [
     ("C15", "V08", "017", "The Prodigal Son", True),
     ("C16", "V09", "013", "Radical Transformation", False),
 ]
-ALERT_BUTTONS = ("Allow", "Not Now", "Don’t Allow", "Don't Allow", "OK")
+ALERT_BUTTONS = ("Allow", "Not Now", "Not now", "Don’t Allow", "Don't Allow", "OK")
 
 log = logging.getLogger("store-shots")
 
@@ -212,7 +214,8 @@ class Session:
 
     def home(self) -> None:
         """Back to the Home tab with nothing on top."""
-        for label in ("Close insights", "Close playback settings", "Close player", "Go back", "Go back"):
+        self.dismiss_alerts()
+        for label in ("Close offer", "Close insights", "Close playback settings", "Close player", "Go back", "Go back"):
             self.tap_if_found(label)
         self.tap("Home", last=True)
         time.sleep(2)
@@ -302,25 +305,37 @@ def g_home(s: Session) -> None:
 
     def feeling_page(n: int, feeling: str) -> Callable[[], None]:
         def step() -> None:
-            if not s.find(f"Feeling {feeling}"):
-                s.swipe(width // 2, height * 3 // 4, width // 2, height // 3)
-            s.tap(f"Feeling {feeling}")
+            tile = s.find(f"Feeling {feeling}")
+            if tile and _centre(tile)[0] < width - 20:
+                s.tap_xy(*_centre(tile))
+            else:  # off-screen in the Home row: open the picker and swipe its carousel
+                s.tap("Feeling Overwhelmed")
+                for _ in range(PICKER.index(feeling)):
+                    s.swipe(width * 4 // 5, height // 3, width // 5, height // 3, 0.3)
+                    time.sleep(1)
+                if not [e for e in s.elements() if e["label"] == feeling and e["type"] == "StaticText"
+                        and 0 < _centre(e)[0] < width]:
+                    raise RuntimeError(f"picker did not reach {feeling}")
             s.shot(f"C02-feeling-{feeling.lower().replace(' ', '-')}", 4)
             s.tap("Show me these stories")
             s.shot(f"C{17 + n:02d}-category-{feeling.lower().replace(' ', '-')}", 5)
         return step
 
+    only = [f.strip() for f in os.environ.get("FEELINGS_ONLY", "").split(",") if f.strip()]
     for n, feeling in enumerate(FEELINGS):
+        if only and feeling not in only:
+            continue
         s.attempt(f"feeling-{feeling}", feeling_page(n, feeling))
         s.attempt(f"home-after-{feeling}", s.home)
 
     with Clip(s, "V01-home-to-player"):
-        s.swipe(width // 2, height // 3, width // 2, height * 3 // 4)
         time.sleep(3)
         s.tap("Feeling Overwhelmed")
+        time.sleep(3)
+        s.tap("Show me these stories")
         time.sleep(4)
-        s.tap_if_found("In the Darkest Valley", exact=False)
-        time.sleep(25)
+        s.tap("In the Darkest Valley", exact=False)
+        time.sleep(20)
 
 
 def g_player(s: Session) -> None:
@@ -365,7 +380,10 @@ def g_player(s: Session) -> None:
 
 
 def g_stories(s: Session) -> None:
+    only = [x.strip() for x in os.environ.get("STORIES_ONLY", "").split(",") if x.strip()]
     for sid, cid, story, title, premium in STORIES:
+        if only and story not in only:
+            continue
         def step(sid: str = sid, cid: str = cid, story: str = story, title: str = title, premium: bool = premium) -> None:
             s.home()
             s.open_story(title)
@@ -391,6 +409,7 @@ def g_explore(s: Session) -> None:
         s.shot("C04-search-anxiety", 1)
         s.tap("Library", last=True)
         time.sleep(3)
+        s.dismiss_alerts()
         s.shot("C09-library-favorites", 1)
         s.tap_if_found("Playlists", last=True)
         time.sleep(3)
