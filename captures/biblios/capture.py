@@ -60,7 +60,11 @@ class Session:
     # ---------- processes ----------
 
     def run(self, *args: str, timeout: int = 90) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
+        try:
+            result = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            log.warning('command timed out after %ss: %s', timeout, ' '.join(args[:4]))
+            return subprocess.CompletedProcess(list(args), 124, '', 'timeout')
         if result.returncode:
             log.warning("command failed (%s): %s %s", result.returncode, " ".join(args[:4]), result.stderr.strip()[-200:])
         return result
@@ -72,7 +76,7 @@ class Session:
 
     def tree(self) -> Any:
         try:
-            return json.loads(self.axe("describe-ui").stdout)
+            return json.loads(self.run("axe", "describe-ui", "--udid", self.udid, timeout=180).stdout)
         except json.JSONDecodeError:
             log.warning("describe-ui returned no JSON")
             return []
@@ -170,7 +174,7 @@ class Session:
     # ---------- app ----------
 
     def launch(self, wait: int = 10) -> None:
-        self.run("xcrun", "simctl", "launch", self.udid, self.app)
+        self.run("xcrun", "simctl", "launch", self.udid, self.app, timeout=300)
         time.sleep(wait)
         self.dismiss_alerts()
 
@@ -208,7 +212,7 @@ class Session:
 
     def home(self) -> None:
         """Back to the Home tab with nothing on top."""
-        for label in ("Close player", "Close", "Done"):
+        for label in ("Close insights", "Close playback settings", "Close player", "Go back", "Go back"):
             self.tap_if_found(label)
         self.tap("Home", last=True)
         time.sleep(2)
@@ -301,9 +305,9 @@ def g_home(s: Session) -> None:
             if not s.find(f"Feeling {feeling}"):
                 s.swipe(width // 2, height * 3 // 4, width // 2, height // 3)
             s.tap(f"Feeling {feeling}")
-            s.shot(f"C{17 + n:02d}-category-{feeling.lower().replace(' ', '-')}", 4)
-            if feeling == "Overwhelmed":
-                s.shot("C02-feeling-overwhelmed", 0)
+            s.shot(f"C02-feeling-{feeling.lower().replace(' ', '-')}", 4)
+            s.tap("Show me these stories")
+            s.shot(f"C{17 + n:02d}-category-{feeling.lower().replace(' ', '-')}", 5)
         return step
 
     for n, feeling in enumerate(FEELINGS):
@@ -328,29 +332,31 @@ def g_player(s: Session) -> None:
     # Narration (karaoke) and Insights: exact labels are confirmed from this run's tree dumps.
     def panel(label: str, sid: str, clip: Optional[str]) -> Callable[[], None]:
         def step() -> None:
-            s.tap(label, exact=False)
+            s.tap(label)
             s.shot(sid, 4)
             if clip:
                 with Clip(s, clip):
                     time.sleep(20)
-            if not s.tap_if_found("Done", last=True):
-                s.tap_if_found("Close", last=True)
+            if not s.tap_if_found("Close insights"):
+                s.tap_if_found(label)  # the karaoke checkbox toggles back off
         return step
 
-    s.attempt("narration", panel("Narration", "C05-narration", "V02-narration"))
-    s.attempt("insights", panel("Insights", "C06-insights", None))
+    s.attempt("narration", panel("Karaoke", "C05-narration", "V02-narration"))
+    s.attempt("insights", panel("Story insights", "C06-insights", None))
 
     def background_sound() -> None:
         s.tap("Playback settings")
         s.shot("playback-settings", 2)
-        s.tap("Background sound", last=True)
+        s.tap("Background sound:", exact=False)
         s.tap_if_found("Soft Piano", exact=False)
         s.shot("C08-background-sound", 3)
-        s.tap("Done", last=True)
+        if not s.tap_if_found("Done", last=True):
+            s.tap_if_found("Close playback settings")
+        time.sleep(2)
 
     def sleep_timer() -> None:
-        s.tap("Playback settings")
-        s.tap("Sleep timer", last=True)
+        s.tap_if_found("Close playback settings")
+        s.tap("Sleep timer")
         s.tap_if_found("30 min", exact=False)
         s.shot("C10-sleep-timer", 3)
 
