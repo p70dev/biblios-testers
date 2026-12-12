@@ -1,0 +1,98 @@
+# Fresh-install launch test of a Simulator .app on the newest iOS the runner has.
+# Installs, launches twice (as App Review does), records whether the process stays
+# alive, screenshots, the app's unified log and any crash report. Results are
+# encrypted with results_public.pem; decrypt with: bash scripts/collect.sh <run id>
+name: Launch smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      devices:
+        description: 'JSON list of simulator models'
+        default: '["iPhone 17 Pro Max", "iPad Air 11-inch (M3)", "iPad Pro 13-inch (M5)"]'
+      ios:
+        description: iOS major version (latest = newest runtime on the runner)
+        default: latest
+      runner:
+        description: macOS runner label
+        default: macos-26
+      wait_seconds:
+        description: Seconds to watch each launch
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(inputs.devices) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Latest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Download .app
+        env: { APP_URL: "${{ secrets.LAUNCH_APP_URL }}" }
+        run: |
+          curl -sSfL "$APP_URL" -o app.tgz
+          mkdir -p app && tar xzf app.tgz -C app
+          APP_PATH=$(find app -maxdepth 3 -name '*.app' -type d | head -1)
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" >> "$GITHUB_ENV"
+          echo "APP_EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")" >> "$GITHUB_ENV"
+      - name: Simulator
+        env:
+          MODEL_NAME: ${{ matrix.device }}
+          IOS_MAJOR: ${{ inputs.ios }}
+        run: |
+          python3 scripts/ios/create_sim.py "$MODEL_NAME" "$IOS_MAJOR" | tee -a "$GITHUB_ENV" > "$RUNNER_TEMP/sim.env"
+          UDID=$(grep '^UDID=' "$RUNNER_TEMP/sim.env" | cut -d= -f2)
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+          xcrun simctl install "$UDID" "$APP_PATH"
+      - name: Launch twice
+        env: { WAIT: "${{ inputs.wait_seconds }}" }
+        run: |
+          mkdir -p results/shots results/crashes
+          { echo "device: $DEVICE"; echo "app: $APP_ID ($APP_EXE)"; xcodebuild -version; } > results/summary.txt
+          START=$(date -u +%s)
+          for run in 1 2; do
+            xcrun simctl spawn "$UDID" log stream --level debug --style compact \
+              --predicate "process == \"$APP_EXE\"" > "results/log-run$run.txt" 2>&1 &
+            LOGPID=$!
+            sleep 2
+            xcrun simctl launch "$UDID" "$APP_ID" >> results/summary.txt 2>&1 || echo "run $run: launch command failed" >> results/summary.txt
+            alive=yes; prev=0
+            for t in 3 10 25 "$WAIT"; do
+              sleep $(( t - prev )); prev=$t
+              xcrun simctl io "$UDID" screenshot "results/shots/run$run-${t}s.png" >/dev/null 2>&1 || true
+              if ! xcrun simctl spawn "$UDID" launchctl list | grep -q "UIKitApplication:$APP_ID"; then
+                alive=no; echo "run $run: process gone by ${t}s" >> results/summary.txt; break
+              fi
+            done
+            echo "run $run: alive at end = $alive" >> results/summary.txt
+            kill $LOGPID 2>/dev/null || true
+            xcrun simctl terminate "$UDID" "$APP_ID" 2>/dev/null || true
+            sleep 3
+          done
+          # Simulator crash reports land in the host's DiagnosticReports.
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -newermt "@$START" \
+            \( -name "*$APP_EXE*" -o -name "*.ips" \) 2>/dev/null | while read -r f; do
+            grep -q "$APP_EXE" "$f" && cp "$f" results/crashes/ || true
+          done
+          echo "crash reports: $(ls results/crashes | wc -l | tr -d ' ')" >> results/summary.txt
+          cat results/summary.txt
+      - name: Encrypt results
+        if: always()
+        run: |
+          NAME=$(echo "${{ matrix.device }}" | tr -c 'A-Za-z0-9' '-' | sed 's/-*$//')
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          bash scripts/encrypt_results.sh "$NAME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-${{ env.NAME }}", path: results.enc/, retention-days: 14 }
