@@ -162,10 +162,11 @@ def failed(name: str, error: BaseException) -> None:
 
 # ---------- app ----------
 
-def launch(wait: int = 15) -> None:
+def launch(wait: int = 15, read_screen: bool = True) -> None:
     sh(f"monkey -p {APP} -c android.intent.category.LAUNCHER 1")
     time.sleep(wait)
-    dismiss()
+    if read_screen:
+        dismiss()
 
 
 def stop() -> None:
@@ -215,8 +216,13 @@ def seed() -> None:
 
 # Coordinates of every control, learnt in the mapping pass (animations off, so `uiautomator dump`
 # can read the screen) and replayed in the recorded pass (animations on, dumps fail there).
-SPOTS: dict[str, tuple[int, int]] = {}
-AUDIO: dict[str, Any] = {}
+# Measured on pixel_7 at 1080x2348 by map_pass (runs 50858571796 and 50870088892). While a story plays the
+# karaoke line never lets the screen go idle, so `uiautomator dump` fails there even with animations off;
+# the recorded take therefore replays these fixed positions and watches the audio file on disk.
+SPOTS: dict[str, tuple[int, int]] = {
+    "explore": (417, 2273), "search": (578, 398), "result": (540, 801), "download": (509, 1693),
+    "close": (105, 212), "library": (663, 2273), "downloads": (346, 404), "row": (650, 669)}
+AUDIO: dict[str, Any] = {"path": f"/data/data/{APP}/files/audio/audio_001__en__milo.mp3"}
 
 
 def spot(name: str, text: str, exact: bool = True, last: bool = False, timeout: int = 25) -> None:
@@ -314,12 +320,17 @@ def map_pass() -> None:
     (OUT / "spots.json").write_text(json.dumps({"spots": SPOTS, "audio": AUDIO}, indent=1))
 
 
-def wait_download(timeout: int = 120) -> None:
-    end = time.time() + timeout
+def wait_download(timeout: int = 180) -> None:
+    """The audio file exists and its size has stopped growing for two seconds."""
+    end, last, steady = time.time() + timeout, -1, 0
     while time.time() < end:
         out = sh(f"stat -c %s {AUDIO['path']} 2>/dev/null").strip()
-        if out.isdigit() and int(out) >= AUDIO["size"]:
+        size = int(out) if out.isdigit() else -1
+        steady = steady + 1 if size > 1_000_000 and size == last else 0
+        if steady >= 4:
+            log.info("audio on disk: %s bytes", size)
             return
+        last = size
         time.sleep(0.5)
     raise RuntimeError("download did not finish")
 
@@ -425,20 +436,22 @@ def main() -> int:
     sh("settings put system show_touches 0")
     sh("wm size 1080x2348")  # the site's phone frame is 540x1174
     sh("cmd connectivity airplane-mode disable")
-    set_motion(False)
-    launch(20)
-    snap("first-launch")
+    sh(f"rm -f {AUDIO['path']}")
+    set_motion(True)
+    launch(20, read_screen=False)
+    shot("first-launch")
     stop()
     if not attempt("seed", seed):
         return 1
-    launch(20)
-    snap("seeded-launch")
-    if not attempt("map", map_pass):
-        return 1
-    stop()
+    if os.environ.get("MAP_PASS") == "1":  # re-measure SPOTS on another device profile
+        set_motion(False)
+        launch(20)
+        if not attempt("map", map_pass):
+            return 1
+        stop()
+        set_motion(True)
     sh("service call notification 1")  # clear notifications from the status bar
-    set_motion(True)
-    launch(20)
+    launch(25, read_screen=False)
     shot("take-launch")
     ok = attempt("take", take)
     sh("cmd connectivity airplane-mode disable")
