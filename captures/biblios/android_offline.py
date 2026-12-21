@@ -365,7 +365,7 @@ def shot(name: str) -> None:
 
 
 def take() -> None:
-    """Animations on: the same flow from the remembered positions, recorded."""
+    """The flow from the remembered positions, recorded."""
     replay("explore", settle=2)
     replay("search")
     type_title()
@@ -437,7 +437,9 @@ def main() -> int:
     sh("wm size 1080x2348")  # the site's phone frame is 540x1174
     sh("cmd connectivity airplane-mode disable")
     sh(f"rm -f {AUDIO['path']}")
-    set_motion(True)
+    # Animations stay off for the whole run: with them on, the emulator's software GPU dies within a minute
+    # of the app opening (run 50872713697, all three takes); with them off it played audio for minutes.
+    set_motion(False)
     launch(20, read_screen=False)
     shot("first-launch")
     stop()
@@ -449,7 +451,6 @@ def main() -> int:
         if not attempt("map", map_pass):
             return 1
         stop()
-        set_motion(True)
     sh("service call notification 1")  # clear notifications from the status bar
     launch(25, read_screen=False)
     shot("take-launch")
