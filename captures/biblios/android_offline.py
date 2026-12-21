@@ -1,0 +1,349 @@
+"""Biblios "offline" clip on the Android emulator (android-clip workflow).
+
+Deterministic, no agent. Records one take of the real app:
+  1. the player of story 001, tap Download, wait for "Downloaded";
+  2. Quick Settings pulled down and airplane mode switched on for real
+     (`cmd connectivity airplane-mode enable`), so the status bar shows the plane;
+  3. Library > Downloads, tap the story, and it plays with no connection.
+Controls are found by text / content-desc in `uiautomator dump`. Every step leaves a
+screenshot in results/offline/steps/, failures also the UI tree in failed/.
+Output: results/offline/clip.mp4 (+ steps, trees, log.txt).
+
+Env: APP_ID (package), STORY_TITLE (default "In the Darkest Valley").
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Callable, Optional
+import os
+
+Element = dict[str, Any]
+
+APP = os.environ.get("APP_ID", "com.p70dev.christianbiblemotivation")
+TITLE = os.environ.get("STORY_TITLE", "In the Darkest Valley")
+# Same seeded state as the iOS store-shots run (captures/biblios/capture.py).
+THEME = {"themeId": "midnight", "mode": "night"}
+OUT = Path("results/offline")
+DB = f"/data/data/{APP}/databases/RKStorage"
+DISMISS = ("Allow", "ALLOW", "Not Now", "Not now", "Don't allow", "Don’t allow", "OK", "Close offer", "While using the app")
+
+log = logging.getLogger("android-offline")
+
+
+def adb(*args: str, timeout: int = 60, raw: bool = False) -> Any:
+    try:
+        r = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log.warning("adb timed out: %s", " ".join(args[:4]))
+        return b"" if raw else ""
+    if r.returncode:
+        log.warning("adb failed (%s): %s %s", r.returncode, " ".join(args[:4]), r.stderr.decode(errors="replace")[-200:])
+    return r.stdout if raw else r.stdout.decode("utf-8", "replace")
+
+
+def sh(cmd: str, timeout: int = 60) -> str:
+    return adb("shell", cmd, timeout=timeout)
+
+
+# ---------- screen ----------
+
+def elements() -> list[Element]:
+    for attempt in range(4):
+        out = sh("uiautomator dump /sdcard/ui.xml", timeout=40)
+        if "dumped" in out:
+            break
+        log.warning("uiautomator dump failed (%s): %s", attempt + 1, out.strip()[-120:])
+        time.sleep(1)
+    xml = adb("exec-out", "cat", "/sdcard/ui.xml")
+    try:
+        root = ET.fromstring(xml[xml.find("<"):])
+    except ET.ParseError:
+        return []
+    found: list[Element] = []
+    for n in root.iter("node"):
+        b = re.findall(r"\d+", n.get("bounds", ""))
+        if len(b) != 4:
+            continue
+        x1, y1, x2, y2 = map(int, b)
+        found.append({
+            "text": (n.get("text") or "").strip(), "desc": (n.get("content-desc") or "").strip(),
+            "id": n.get("resource-id") or "", "cls": n.get("class") or "", "pkg": n.get("package") or "",
+            "click": n.get("clickable") == "true", "box": (x1, y1, x2, y2)})
+    return found
+
+
+def mentions(e: Element, text: str) -> bool:
+    """Case-insensitive match on the visible text or the accessibility label."""
+    return text.lower() in f'{e["text"]} {e["desc"]}'.lower()
+
+
+def find(text: str, exact: bool = True, els: Optional[list[Element]] = None, last: bool = False) -> Optional[Element]:
+    els = els if els is not None else elements()
+    if exact:
+        hits = [e for e in els if text in (e["text"], e["desc"], e["id"])]
+    else:
+        hits = [e for e in els if mentions(e, text)]
+    hits = [e for e in hits if e["box"][2] > e["box"][0] and e["box"][3] > e["box"][1]]
+    if not hits:
+        return None
+    return hits[-1] if last else hits[0]
+
+
+def centre(e: Element) -> tuple[int, int]:
+    x1, y1, x2, y2 = e["box"]
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def tap_xy(x: int, y: int, settle: float = 1.0) -> None:
+    sh(f"input tap {x} {y}")
+    time.sleep(settle)
+
+
+def tap(text: str, exact: bool = True, last: bool = False, timeout: int = 25) -> Element:
+    end = time.time() + timeout
+    while True:
+        e = find(text, exact, last=last)
+        if e:
+            tap_xy(*centre(e))
+            log.info("tap %r at %s", text, centre(e))
+            return e
+        if time.time() > end:
+            raise RuntimeError(f"cannot tap {text!r}")
+        time.sleep(1)
+
+
+def wait_for(text: str, timeout: int = 60, exact: bool = True) -> Element:
+    end = time.time() + timeout
+    while time.time() < end:
+        e = find(text, exact)
+        if e:
+            return e
+        time.sleep(1.5)
+    raise RuntimeError(f"not found: {text!r}")
+
+
+def dismiss() -> None:
+    els = elements()
+    for word in DISMISS:
+        e = find(word, els=els)
+        if e and e["click"]:
+            tap_xy(*centre(e))
+            log.info("dismissed %r", word)
+
+
+STEP = [0]
+
+
+def evidence(png_path: Path, tree_path: Path) -> None:
+    """Screenshot plus the UI tree of the current screen."""
+    png = adb("exec-out", "screencap", "-p", raw=True)
+    png_path.write_bytes(png[png.find(b"\x89PNG"):] if b"\x89PNG" in png else png)
+    tree_path.write_text(json.dumps(elements(), indent=1))
+
+
+def snap(name: str) -> None:
+    STEP[0] += 1
+    evidence(OUT / "steps" / f"{STEP[0]:02d}-{name}.png", OUT / "trees" / f"{STEP[0]:02d}-{name}.json")
+    log.info("snap %s", name)
+
+
+def failed(name: str, error: BaseException) -> None:
+    log.error("%s failed: %s", name, error)
+    evidence(OUT / "failed" / f"{name}.png", OUT / "failed" / f"{name}.json")
+
+
+# ---------- app ----------
+
+def launch(wait: int = 15) -> None:
+    sh(f"monkey -p {APP} -c android.intent.category.LAUNCHER 1")
+    time.sleep(wait)
+    dismiss()
+
+
+def stop() -> None:
+    sh(f"am force-stop {APP}")
+    time.sleep(2)
+
+
+def merge(store: dict[str, str], key: str, state: dict[str, Any]) -> None:
+    old: dict[str, Any] = {}
+    if store.get(key):
+        try:
+            old = json.loads(store[key]).get("state", {})
+        except (ValueError, AttributeError) as error:
+            log.warning("%s unreadable, replaced: %s", key, error)
+    store[key] = json.dumps({"state": {**old, **state}, "version": 0})
+
+
+def seed() -> None:
+    """Writes the persisted Zustand stores into AsyncStorage's SQLite file (needs adb root)."""
+    local = Path("/tmp/rk")
+    local.mkdir(exist_ok=True)
+    for f in local.glob("RKStorage*"):
+        f.unlink()
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        adb("pull", DB + suffix, str(local / f"RKStorage{suffix}"))
+    db = local / "RKStorage"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE IF NOT EXISTS catalystLocalStorage (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    if not db.with_name("RKStorage-wal").exists() and con.execute("PRAGMA user_version").fetchone()[0] == 0:
+        con.execute("PRAGMA user_version = 1")
+    rows = dict(con.execute("SELECT key, value FROM catalystLocalStorage").fetchall())
+    log.info("RKStorage had %d keys: %s", len(rows), sorted(rows)[:30])
+    merge(rows, "settings-storage", {"hasSeenOnboarding": True})
+    merge(rows, "theme-storage", THEME)
+    for key in ("settings-storage", "theme-storage"):
+        con.execute("INSERT OR REPLACE INTO catalystLocalStorage (key, value) VALUES (?, ?)", (key, rows[key]))
+    con.commit()
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con.execute("PRAGMA journal_mode = DELETE")
+    con.close()
+    owner = sh(f"stat -c %u:%g /data/data/{APP}").strip()
+    sh(f"mkdir -p /data/data/{APP}/databases; rm -f {DB}-wal {DB}-shm {DB}-journal")
+    adb("push", str(db), DB)
+    sh(f"chown -R {owner} /data/data/{APP}/databases; restorecon -R /data/data/{APP}/databases")
+    log.info("seeded (owner %s)", owner)
+
+
+def open_story() -> None:
+    tap("Explore", last=True)
+    time.sleep(2)
+    field = find("Search stories", exact=False) or find("android.widget.EditText", exact=True)
+    if not field:
+        field = next((e for e in elements() if e["cls"].endswith("EditText")), None)
+    if not field:
+        raise RuntimeError("no search field")
+    tap_xy(*centre(field))
+    sh("input text " + TITLE.replace(" ", "%s"))
+    time.sleep(4)
+    sh("input keyevent 111")  # hide the keyboard (ESCAPE)
+    time.sleep(1)
+    hits = [e for e in elements() if mentions(e, TITLE) and e["box"][1] > 300 and not e["cls"].endswith("EditText")]
+    if not hits:
+        raise RuntimeError(f"no search result for {TITLE!r}")
+    tap_xy(*centre(hits[0]))
+    wait_for("Seek progress bar", 60)
+    time.sleep(4)
+    dismiss()
+
+
+class Recording:
+    """adb screenrecord of the whole take (stops by itself at 180 s)."""
+
+    def __enter__(self) -> "Recording":
+        sh("rm -f /sdcard/clip.mp4")
+        self.proc = subprocess.Popen(["adb", "shell", "screenrecord", "--bit-rate", "12000000", "--time-limit", "180",
+                                      "/sdcard/clip.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        log.info("recording")
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        sh("pkill -INT screenrecord")
+        try:
+            self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        time.sleep(3)
+        adb("pull", "/sdcard/clip.mp4", str(OUT / "clip.mp4"), timeout=120)
+        log.info("saved clip.mp4 (%s bytes)", (OUT / "clip.mp4").stat().st_size if (OUT / "clip.mp4").exists() else 0)
+
+
+def take() -> None:
+    marks: dict[str, float] = {}
+    t0 = time.time()
+
+    def mark(name: str) -> None:
+        marks[name] = round(time.time() - t0, 2)
+        log.info("mark %s at %.2fs", name, marks[name])
+
+    with Recording():
+        t0 = time.time()
+        time.sleep(2)
+        mark("download-tap")
+        tap("Download", timeout=15)
+        wait_for("Downloaded", 120)
+        mark("downloaded")
+        time.sleep(2)
+        sh("cmd statusbar expand-settings")
+        mark("quick-settings")
+        time.sleep(2.5)
+        sh("cmd connectivity airplane-mode enable")
+        mark("airplane-on")
+        time.sleep(3)
+        sh("cmd statusbar collapse")
+        time.sleep(2)
+        mark("leave-player")
+        for label in ("Close player", "Go back", "Back"):
+            if find(label):
+                tap(label)
+                break
+        else:
+            sh("input keyevent 4")
+            time.sleep(1.5)
+        tap("Library", last=True)
+        time.sleep(2)
+        dismiss()
+        mark("library")
+        tap("Downloads")
+        time.sleep(2.5)
+        mark("downloads-tab")
+        hits = [e for e in elements() if mentions(e, TITLE)]
+        if not hits:
+            raise RuntimeError("story not listed under Downloads")
+        tap_xy(*centre(hits[0]))
+        mark("play-offline")
+        time.sleep(10)
+        mark("end")
+    (OUT / "marks.json").write_text(json.dumps(marks, indent=1))
+
+
+def attempt(name: str, step: Callable[[], None]) -> bool:
+    try:
+        step()
+        return True
+    except Exception as error:  # noqa: BLE001 - evidence saved by failed()
+        failed(name, error)
+        return False
+
+
+def main() -> int:
+    for sub in ("steps", "trees", "failed"):
+        (OUT / sub).mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s", datefmt="%H:%M:%S",
+                        handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(OUT / "log.txt")])
+    adb("root")
+    time.sleep(3)
+    adb("wait-for-device")
+    sh("cmd uimode night yes")
+    sh("settings put system show_touches 0")
+    sh("settings put global window_animation_scale 1; settings put global transition_animation_scale 1; "
+       "settings put global animator_duration_scale 1")
+    sh("wm size 1080x2348")  # the site's phone frame is 540x1174
+    sh("cmd connectivity airplane-mode disable")
+    launch(20)
+    snap("first-launch")
+    stop()
+    if not attempt("seed", seed):
+        return 1
+    launch(20)
+    snap("seeded-launch")
+    ok = attempt("open-story", open_story)
+    snap("player")
+    ok = ok and attempt("take", take)
+    snap("final")
+    sh("cmd connectivity airplane-mode disable")
+    log.info("done, ok=%s", ok)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

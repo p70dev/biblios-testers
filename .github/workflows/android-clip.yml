@@ -1,0 +1,87 @@
+# A raw clip of the real Android app on the emulator, driven by a deterministic
+# script (no agent). The app comes from a private URL in the CLIP_AAB_URL secret
+# (an EAS store .aab), turned into a universal APK signed with a throwaway debug
+# key. Everything is encrypted with results_public.pem before upload: decrypt with
+#   bash scripts/collect.sh <run id>
+name: Android clip
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: Capture driver
+        default: captures/biblios/android_offline.py
+      story_title:
+        description: Story to download and play offline
+        default: In the Darkest Valley
+      api:
+        description: Android API level
+        default: "34"
+      profile:
+        description: Emulator device profile
+        default: pixel_7
+      block_hosts:
+        description: Hosts the app must not reach (analytics), space-separated
+        default: "app.posthog.com eu.i.posthog.com us.i.posthog.com us-assets.i.posthog.com eu-assets.i.posthog.com"
+
+permissions:
+  contents: read
+
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Universal APK from the .aab
+        env: { AAB_URL: "${{ secrets.CLIP_AAB_URL }}" }
+        run: |
+          curl -sSfL "$AAB_URL" -o app.aab
+          curl -sSfL https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar -o bundletool.jar
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias clip \
+            -keyalg RSA -keysize 2048 -validity 30 -dname "CN=clip" >/dev/null 2>&1
+          java -jar bundletool.jar build-apks --bundle=app.aab --output=app.apks --mode=universal \
+            --ks=debug.jks --ks-pass=pass:android --ks-key-alias=clip --key-pass=pass:android
+          unzip -o -q app.apks universal.apk && mv universal.apk app.apk && rm -f app.aab app.apks
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          echo "APP_ID=$("$AAPT2" dump packagename app.apk | tr -d '\r')" >> "$GITHUB_ENV"
+
+      # The emulator resolves DNS through the host (-dns-server 127.0.0.1):
+      # dnsmasq answers 0.0.0.0 for analytics hosts, iptables drops their real IPs.
+      - name: Block analytics hosts
+        env: { HOSTS: "${{ inputs.block_hosts }}" }
+        run: |
+          sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null; }
+          { printf 'listen-address=127.0.0.1\nbind-interfaces\nno-resolv\nserver=8.8.8.8\nserver=1.1.1.1\n'
+            for h in $HOSTS; do printf 'address=/%s/0.0.0.0\naddress=/%s/::\n' "$h" "$h"; done; } | sudo tee /etc/dnsmasq.d/block.conf >/dev/null
+          sudo systemctl restart dnsmasq
+          for h in $HOSTS; do for ip in $(dig +short A "$h" @8.8.8.8 | grep -E '^[0-9.]+$'); do sudo iptables -I OUTPUT -d "$ip" -j REJECT; done; done
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator + capture
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          STORY_TITLE: ${{ inputs.story_title }}
+        with:
+          api-level: ${{ inputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ inputs.profile }}
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
+          script: |
+            adb install -r -g app.apk
+            python3 "${{ inputs.script }}"
+
+      - name: Encrypt results
+        if: always()
+        run: bash scripts/encrypt_results.sh android-offline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: results-android-offline, path: results.enc/, retention-days: 14 }
