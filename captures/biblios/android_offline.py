@@ -33,7 +33,7 @@ TITLE = os.environ.get("STORY_TITLE", "In the Darkest Valley")
 THEME = {"themeId": "midnight", "mode": "night"}
 OUT = Path("results/offline")
 DB = f"/data/data/{APP}/databases/RKStorage"
-DISMISS = ("Allow", "ALLOW", "Not Now", "Not now", "Don't allow", "Don’t allow", "OK", "Close offer", "While using the app")
+DISMISS = ("Allow", "ALLOW", "Not Now", "Not now", "Don't allow", "Don’t allow", "OK", "Close offer", "While using the app", "Wait")
 
 log = logging.getLogger("android-offline")
 
@@ -417,6 +417,10 @@ def main() -> int:
     adb("root")
     time.sleep(3)
     adb("wait-for-device")
+    # The emulator is short of CPU: the home launcher stops answering and its "isn't responding" dialog
+    # covers the app. The app is started by command, so the launcher is not needed.
+    sh("pm disable-user --user 0 com.google.android.apps.nexuslauncher")
+    sh("settings put global hide_error_dialogs 1")
     sh("cmd uimode night yes")
     sh("settings put system show_touches 0")
     sh("wm size 1080x2348")  # the site's phone frame is 540x1174
