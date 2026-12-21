@@ -297,7 +297,9 @@ def map_pass() -> None:
     spot("downloads", "Downloads")
     time.sleep(2)
     snap("map-downloads")
-    rows = [e for e in elements() if mentions(e, TITLE)]
+    # The title is plain text: the playable part is the language / narrator line under it.
+    rows = [e for e in elements() if e["click"] and e["id"].startswith("downloaded-variant-")
+            and not e["id"].endswith(("-remove", "-language"))]
     if not rows:
         raise RuntimeError("story not listed under Downloads")
     SPOTS["row"] = centre(rows[0])
