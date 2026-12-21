@@ -21,8 +21,8 @@ on:
         description: Emulator device profile
         default: pixel_7
       block_hosts:
-        description: Hosts the app must not reach (analytics), space-separated
-        default: "app.posthog.com eu.i.posthog.com us.i.posthog.com us-assets.i.posthog.com eu-assets.i.posthog.com"
+        description: Hosts the app must not reach, space-separated (analytics; RevenueCat, so the trial gate fails open and lets the app in)
+        default: "app.posthog.com eu.i.posthog.com us.i.posthog.com us-assets.i.posthog.com eu-assets.i.posthog.com api.revenuecat.com api-diagnostics.revenuecat.com api-paywalls.revenuecat.com api-production.8-lives-cat.io"
 
 permissions:
   contents: read

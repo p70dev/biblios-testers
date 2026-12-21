@@ -213,26 +213,113 @@ def seed() -> None:
     log.info("seeded (owner %s)", owner)
 
 
-def open_story() -> None:
-    tap("Explore", last=True)
-    time.sleep(2)
-    field = find("Search stories", exact=False) or find("android.widget.EditText", exact=True)
-    if not field:
-        field = next((e for e in elements() if e["cls"].endswith("EditText")), None)
-    if not field:
-        raise RuntimeError("no search field")
-    tap_xy(*centre(field))
+# Coordinates of every control, learnt in the mapping pass (animations off, so `uiautomator dump`
+# can read the screen) and replayed in the recorded pass (animations on, dumps fail there).
+SPOTS: dict[str, tuple[int, int]] = {}
+AUDIO: dict[str, Any] = {}
+
+
+def spot(name: str, text: str, exact: bool = True, last: bool = False, timeout: int = 25) -> None:
+    """Taps a control by label and remembers where it was."""
+    SPOTS[name] = centre(tap(text, exact, last, timeout))
+
+
+def replay(name: str, settle: float = 1.5) -> None:
+    log.info("replay %s at %s", name, SPOTS[name])
+    tap_xy(*SPOTS[name], settle=settle)
+
+
+def set_motion(on: bool) -> None:
+    """Animator scales; 0 also turns on the system's reduced motion, which the app follows."""
+    scale = "1" if on else "0"
+    sh(f"settings put global window_animation_scale {scale}; settings put global transition_animation_scale {scale}; "
+       f"settings put global animator_duration_scale {scale}")
+
+
+def type_title() -> None:
     sh("input text " + TITLE.replace(" ", "%s"))
     time.sleep(4)
     sh("input keyevent 111")  # hide the keyboard (ESCAPE)
-    time.sleep(1)
+    time.sleep(1.5)
+
+
+def audio_files() -> dict[str, int]:
+    """Files over 200 KB the app wrote after the marker, with their sizes."""
+    out = sh(f"find /data/data/{APP} /sdcard/Android/data/{APP} -type f -newer /data/local/tmp/clip-mark "
+             "-size +200k -exec stat -c '%s %n' {} + 2>/dev/null")
+    files: dict[str, int] = {}
+    for line in out.splitlines():
+        size, _, name = line.strip().partition(" ")
+        if size.isdigit() and name:
+            files[name] = int(size)
+    return files
+
+
+def map_pass() -> None:
+    """Animations off: walk the whole flow once by label, remembering positions and the audio file."""
+    dismiss()
+    spot("explore", "Explore", last=True)
+    time.sleep(2)
+    field = find("Search stories", exact=False) or next((e for e in elements() if e["cls"].endswith("EditText")), None)
+    if not field:
+        raise RuntimeError("no search field")
+    SPOTS["search"] = centre(field)
+    replay("search")
+    type_title()
     hits = [e for e in elements() if mentions(e, TITLE) and e["box"][1] > 300 and not e["cls"].endswith("EditText")]
     if not hits:
         raise RuntimeError(f"no search result for {TITLE!r}")
-    tap_xy(*centre(hits[0]))
+    SPOTS["result"] = centre(hits[0])
+    replay("result")
     wait_for("Seek progress bar", 60)
-    time.sleep(4)
+    time.sleep(3)
     dismiss()
+    snap("map-player")
+    sh("touch /data/local/tmp/clip-mark")
+    spot("download", "Download", timeout=15)
+    wait_for("Downloaded", 120)
+    files = audio_files()
+    log.info("files written by the download: %s", files)
+    if not files:
+        raise RuntimeError("the download wrote no file")
+    AUDIO["path"], AUDIO["size"] = max(files.items(), key=lambda item: item[1])
+    snap("map-downloaded")
+    for label in ("Close player", "Go back"):
+        if find(label):
+            spot("close", label)
+            break
+    else:
+        raise RuntimeError("no close control on the player")
+    time.sleep(1.5)
+    spot("library", "Library", last=True)
+    time.sleep(2)
+    dismiss()
+    spot("downloads", "Downloads")
+    time.sleep(2)
+    snap("map-downloads")
+    rows = [e for e in elements() if mentions(e, TITLE)]
+    if not rows:
+        raise RuntimeError("story not listed under Downloads")
+    SPOTS["row"] = centre(rows[0])
+    # Undo the download through the app, so the recorded pass starts from scratch.
+    replay("row", settle=3)
+    wait_for("Seek progress bar", 60)
+    tap("Downloaded", timeout=15)
+    wait_for("Download", 30)
+    if sh(f"ls {AUDIO['path']} 2>/dev/null").strip():
+        raise RuntimeError("the audio file is still there after removing the download")
+    log.info("mapped: %s, audio %s", SPOTS, AUDIO)
+    (OUT / "spots.json").write_text(json.dumps({"spots": SPOTS, "audio": AUDIO}, indent=1))
+
+
+def wait_download(timeout: int = 120) -> None:
+    end = time.time() + timeout
+    while time.time() < end:
+        out = sh(f"stat -c %s {AUDIO['path']} 2>/dev/null").strip()
+        if out.isdigit() and int(out) >= AUDIO["size"]:
+            return
+        time.sleep(0.5)
+    raise RuntimeError("download did not finish")
 
 
 class Recording:
@@ -257,7 +344,20 @@ class Recording:
         log.info("saved clip.mp4 (%s bytes)", (OUT / "clip.mp4").stat().st_size if (OUT / "clip.mp4").exists() else 0)
 
 
+def shot(name: str) -> None:
+    """Screenshot only: no UI dump while the animations run."""
+    STEP[0] += 1
+    png = adb("exec-out", "screencap", "-p", raw=True)
+    (OUT / "steps" / f"{STEP[0]:02d}-{name}.png").write_bytes(png[png.find(b"\x89PNG"):] if b"\x89PNG" in png else png)
+
+
 def take() -> None:
+    """Animations on: the same flow from the remembered positions, recorded."""
+    replay("explore", settle=2)
+    replay("search")
+    type_title()
+    replay("result", settle=8)
+    shot("take-player")
     marks: dict[str, float] = {}
     t0 = time.time()
 
@@ -267,41 +367,33 @@ def take() -> None:
 
     with Recording():
         t0 = time.time()
-        time.sleep(2)
+        time.sleep(2.5)
         mark("download-tap")
-        tap("Download", timeout=15)
-        wait_for("Downloaded", 120)
+        replay("download", settle=0.2)
+        wait_download()
         mark("downloaded")
-        time.sleep(2)
+        time.sleep(2.5)
+        shot("take-downloaded")
         sh("cmd statusbar expand-settings")
         mark("quick-settings")
         time.sleep(2.5)
         sh("cmd connectivity airplane-mode enable")
         mark("airplane-on")
         time.sleep(3)
+        shot("take-airplane")
         sh("cmd statusbar collapse")
         time.sleep(2)
         mark("leave-player")
-        for label in ("Close player", "Go back", "Back"):
-            if find(label):
-                tap(label)
-                break
-        else:
-            sh("input keyevent 4")
-            time.sleep(1.5)
-        tap("Library", last=True)
-        time.sleep(2)
-        dismiss()
+        replay("close", settle=2)
+        replay("library", settle=2.5)
         mark("library")
-        tap("Downloads")
-        time.sleep(2.5)
+        replay("downloads", settle=2.5)
         mark("downloads-tab")
-        hits = [e for e in elements() if mentions(e, TITLE)]
-        if not hits:
-            raise RuntimeError("story not listed under Downloads")
-        tap_xy(*centre(hits[0]))
+        shot("take-downloads")
+        replay("row", settle=0.5)
         mark("play-offline")
         time.sleep(10)
+        shot("take-playing-offline")
         mark("end")
     (OUT / "marks.json").write_text(json.dumps(marks, indent=1))
 
@@ -325,10 +417,9 @@ def main() -> int:
     adb("wait-for-device")
     sh("cmd uimode night yes")
     sh("settings put system show_touches 0")
-    sh("settings put global window_animation_scale 1; settings put global transition_animation_scale 1; "
-       "settings put global animator_duration_scale 1")
     sh("wm size 1080x2348")  # the site's phone frame is 540x1174
     sh("cmd connectivity airplane-mode disable")
+    set_motion(False)
     launch(20)
     snap("first-launch")
     stop()
@@ -336,10 +427,14 @@ def main() -> int:
         return 1
     launch(20)
     snap("seeded-launch")
-    ok = attempt("open-story", open_story)
-    snap("player")
-    ok = ok and attempt("take", take)
-    snap("final")
+    if not attempt("map", map_pass):
+        return 1
+    stop()
+    sh("service call notification 1")  # clear notifications from the status bar
+    set_motion(True)
+    launch(20)
+    shot("take-launch")
+    ok = attempt("take", take)
     sh("cmd connectivity airplane-mode disable")
     log.info("done, ok=%s", ok)
     return 0 if ok else 1
