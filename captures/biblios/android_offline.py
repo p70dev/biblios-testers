@@ -130,6 +130,25 @@ def wait_for(text: str, timeout: int = 60, exact: bool = True) -> Element:
     raise RuntimeError(f"not found: {text!r}")
 
 
+def arrive(name: str, ready: Callable[[list[Element]], bool], tries: int = 4, wait: float = 10) -> None:
+    """Tap a remembered spot until the next screen reads as ready. The emulator's software GPU drops taps
+    while it renders, so one tap is not enough; outside the player the screen can be read."""
+    for attempt_no in range(1, tries + 1):
+        replay(name, settle=1)
+        end = time.time() + wait
+        while time.time() < end:
+            if ready(elements()):
+                return
+            time.sleep(1)
+        log.warning("%s not reached after tap %d", name, attempt_no)
+    raise RuntimeError(f"{name}: screen never changed")
+
+
+def download_rows(els: list[Element]) -> list[Element]:
+    return [e for e in els if e["click"] and e["id"].startswith("downloaded-variant-")
+            and not e["id"].endswith(("-remove", "-language"))]
+
+
 def dismiss() -> None:
     els = elements()
     for word in DISMISS:
@@ -385,7 +404,7 @@ def take() -> None:
         replay("download", settle=0.2)
         wait_download()
         mark("downloaded")
-        time.sleep(2.5)
+        time.sleep(12)  # the chip trails the file on disk by several seconds on this emulator
         shot("take-downloaded")
         sh("cmd statusbar expand-settings")
         mark("quick-settings")
@@ -397,12 +416,18 @@ def take() -> None:
         sh("cmd statusbar collapse")
         time.sleep(2)
         mark("leave-player")
-        replay("close", settle=2)
-        replay("library", settle=2.5)
+        sh("input keyevent 4")  # back closes the player; the chevron tap was dropped in run 50874318049
+        time.sleep(3)
+        arrive("library", lambda els: find("Your Library", els=els) is not None)
         mark("library")
-        replay("downloads", settle=2.5)
+        time.sleep(1.5)
+        arrive("downloads", lambda els: bool(download_rows(els)))
         mark("downloads-tab")
+        time.sleep(2)
         shot("take-downloads")
+        rows = download_rows(elements())
+        if rows:
+            SPOTS["row"] = centre(rows[0])
         replay("row", settle=0.5)
         mark("play-offline")
         time.sleep(10)
@@ -437,6 +462,8 @@ def main() -> int:
     sh("wm size 1080x2348")  # the site's phone frame is 540x1174
     sh("cmd connectivity airplane-mode disable")
     sh(f"rm -f {AUDIO['path']}")
+    # Quick settings show the airplane tile first instead of the emulator's debug tiles.
+    sh("settings put secure sysui_qs_tiles airplane,wifi,cell,bt,flashlight,dnd")
     # Animations stay off for the whole run: with them on, the emulator's software GPU dies within a minute
     # of the app opening (run 50872713697, all three takes); with them off it played audio for minutes.
     set_motion(False)
