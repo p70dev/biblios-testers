@@ -46,8 +46,19 @@ jobs:
       - name: Latest Xcode
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
       - name: Tools (AXe, Pillow)
+        env:
+          AXE_VERSION: "2.2.0"
+          AXE_SHA256: 66a8696752fe14266a111a231510ac233ce113ba39585aecf945b1e93ee899c1
         run: |
-          brew install -q cameroncooke/axe/axe
+          # Pinned: 2.4.1 refused about a third of the taps on this runner (2026-12-28).
+          # Same payload and signing as the Homebrew formula of 2.2.0.
+          curl -sSfL "https://github.com/cameroncooke/AXe/releases/download/v$AXE_VERSION/AXe-macOS-homebrew-v$AXE_VERSION.tar.gz" -o "$RUNNER_TEMP/axe.tgz"
+          echo "$AXE_SHA256  $RUNNER_TEMP/axe.tgz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/axe" && tar xzf "$RUNNER_TEMP/axe.tgz" -C "$RUNNER_TEMP/axe"
+          AXE_DIR=$(dirname "$(find "$RUNNER_TEMP/axe" -name axe -type f | head -1)")
+          codesign --force --sign - --timestamp=none "$AXE_DIR"/Frameworks/FBControlCore.framework "$AXE_DIR"/Frameworks/FBSimulatorControl.framework "$AXE_DIR/axe"
+          echo "$AXE_DIR" >> "$GITHUB_PATH"
+          "$AXE_DIR/axe" --version
           python3 -m pip install -q --break-system-packages pillow
       - name: Download .app
         env: { APP_URL: "${{ secrets.STORE_SHOTS_APP_URL }}" }

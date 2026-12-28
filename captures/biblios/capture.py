@@ -76,7 +76,16 @@ class Session:
         return result
 
     def axe(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return self.run("axe", *args, "--udid", self.udid)
+        """Sends one input. AXe may refuse it without sending anything: only then is it repeated."""
+        for wait in (1, 3, 6, 0):
+            result = self.run("axe", *args, "--udid", self.udid)
+            refused = "No input was sent" in result.stderr
+            if not refused or not wait:
+                break
+            time.sleep(wait)
+        if refused:
+            raise RuntimeError(f"AXe refused the input four times: {' '.join(args[:5])}")  # never shoot the wrong screen
+        return result
 
     # ---------- accessibility tree ----------
 
