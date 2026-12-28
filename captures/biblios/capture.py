@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import bible
+import tabstress
 
 Element = dict[str, Any]
 
@@ -230,7 +231,7 @@ class Session:
     def seed(self, extra: Optional[dict[str, dict[str, Any]]] = None) -> None:
         """Writes the persisted Zustand stores; `extra` is laid over the default state."""
         current = self.read_store()
-        log.info("the app had %d keys: %s", len(current), sorted(current)[:30])
+        log.info("the app had %d keys: %s", len(current), sorted(k.split(':')[0] for k in current)[:30])
         now_ms = int(time.time() * 1000)
         now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
         _merge(current, "settings-storage", {"hasSeenOnboarding": True})
@@ -476,6 +477,7 @@ def g_explore(s: Session) -> None:
 
 GROUPS: dict[str, Callable[[Session], None]] = {
     "home": g_home, "player": g_player, "stories": g_stories, "explore": g_explore, **bible.GROUPS}
+ON_REQUEST: dict[str, Callable[[Session], None]] = {**GROUPS, **tabstress.GROUPS}  # not part of a full capture
 
 
 def main(session: type[Session] = Session) -> int:
@@ -491,7 +493,7 @@ def main(session: type[Session] = Session) -> int:
     wanted = _env_list("GROUPS") or list(GROUPS)
     for name in wanted:
         log.info("== %s", name)
-        s.attempt(f"group-{name}", lambda name=name: GROUPS[name](s))
+        s.attempt(f"group-{name}", lambda name=name: ON_REQUEST[name](s))
         s.attempt(f"restart-after-{name}", s.restart)  # the next group starts from the default look
     log.info("done with %d failed steps", s.errors)
     return 1 if s.errors else 0
