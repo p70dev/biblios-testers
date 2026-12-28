@@ -163,7 +163,7 @@ def g_bibleclips(s: Session) -> None:
             s.tap("Scroll")
             time.sleep(4)
             for _ in range(3):
-                s.swipe(width // 2, height * 7 // 10, width // 2, height * 3 // 10, 0.4)
+                s.swipe(width // 2, height * 8 // 10, width // 2, height * 2 // 10, 0.2)  # a flick: a slower one snaps back
                 time.sleep(3)
             s.tap("Save ", exact=False)
             time.sleep(3)
