@@ -51,15 +51,24 @@ def open_place(s: Session, place: str) -> None:
 
 
 def scroll_to(s: Session, texts: tuple[str, ...], tries: int = 40) -> Element:
-    """Scrolls down until one of the texts is in the middle of the screen."""
+    """Scrolls down until one of the texts is in the middle of the screen, or in view where the page ends."""
     width, height = s.screen_points()
+    before = None
     for _ in range(tries):
-        for element in s.elements():
-            middle = element["frame"]["y"] + element["frame"]["height"] / 2
-            if any(t in element["label"] for t in texts) and height * 0.25 < middle < height * 0.72:
+        hits = [(_middle(e), e) for e in s.elements() if any(t in e["label"] for t in texts)]
+        for middle, element in hits:
+            if height * 0.25 < middle < height * 0.72:
                 return element
+        now = [middle for middle, _element in hits]
+        if hits and now == before and hits[0][0] < height * 0.95:  # the last swipe moved nothing: the page ends here
+            return hits[0][1]
+        before = now
         s.swipe(width // 2, height * 7 // 10, width // 2, height * 4 // 10, 0.4)
     raise RuntimeError(f"never on screen: {texts}")
+
+
+def _middle(element: Element) -> float:
+    return element["frame"]["y"] + element["frame"]["height"] / 2
 
 
 def g_bible(s: Session) -> None:
