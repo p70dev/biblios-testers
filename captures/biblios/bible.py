@@ -203,4 +203,40 @@ def g_looks(s: Session) -> None:
         s.attempt(name, step)
 
 
-GROUPS: dict[str, Callable[[Session], None]] = {"bible": g_bible, "bibleclips": g_bibleclips, "looks": g_looks}
+def g_storyclips(s: Session) -> None:
+    """V14-V15: the insights read top to bottom, and the look changing while the story plays."""
+    width, height = s.screen_points()
+
+    def insights() -> None:
+        s.restart()
+        s.open_story("In the Darkest Valley")
+        s.seek(0.55)
+        time.sleep(4)
+        with s.clip("V14-insights"):
+            time.sleep(2)
+            s.tap("Story insights")
+            time.sleep(4)
+            for _ in range(2):
+                s.swipe(width // 2, height * 7 // 10, width // 2, height * 4 // 10, 1.2)
+                time.sleep(2)
+
+    def looks() -> None:
+        s.restart()
+        s.open_story("In the Darkest Valley")
+        s.seek(0.55)
+        s.tap("Playback settings")
+        s.tap("Appearance", exact=False)
+        time.sleep(3)
+        with s.clip("V15-looks"):
+            time.sleep(2)
+            for choice in ("Night", "Cedar theme", "Cinematic illustrations", "Day", "Lavender theme"):
+                s.tap(choice, exact=choice in ("Day", "Night"))
+                time.sleep(3)
+            s.tap("Done", last=True)
+            time.sleep(4)
+
+    for name, step in (("clip-insights", insights), ("clip-looks", looks)):
+        s.attempt(name, step)
+
+
+GROUPS: dict[str, Callable[[Session], None]] = {"bible": g_bible, "bibleclips": g_bibleclips, "looks": g_looks, "storyclips": g_storyclips}
