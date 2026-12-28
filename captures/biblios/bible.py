@@ -176,6 +176,7 @@ def g_looks(s: Session) -> None:
 
     def library(sid: str) -> None:
         s.tap("Library", last=True)
+        time.sleep(3)  # "Keep your library safe" comes up a moment later
         s.dismiss_alerts()
         s.shot(sid, 5)
 

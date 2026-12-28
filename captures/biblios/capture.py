@@ -48,7 +48,7 @@ STORIES = [
 ]
 # What can lie over the tabs, outermost first.
 COVERS = ("Close offer", "Close insights", "Close playback settings", "Close player", "Go back", "Back")
-ALERT_BUTTONS = ("Allow", "Not Now", "Not now", "Don’t Allow", "Don't Allow", "OK")
+ALERT_BUTTONS = ("Allow", "Not Now", "Not now", "NOT NOW", "Don’t Allow", "Don't Allow", "OK")
 
 log = logging.getLogger("store-shots")
 
@@ -492,7 +492,7 @@ def main(session: type[Session] = Session) -> int:
     for name in wanted:
         log.info("== %s", name)
         s.attempt(f"group-{name}", lambda name=name: GROUPS[name](s))
-        s.attempt(f"relaunch-after-{name}", lambda: (s.terminate(), s.launch(12)) and None)
+        s.attempt(f"restart-after-{name}", s.restart)  # the next group starts from the default look
     log.info("done with %d failed steps", s.errors)
     return 1 if s.errors else 0
 
