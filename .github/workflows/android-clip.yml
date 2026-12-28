@@ -41,27 +41,11 @@ jobs:
 
       - name: Universal APK from the .aab
         env: { AAB_URL: "${{ secrets.CLIP_AAB_URL }}" }
-        run: |
-          curl -sSfL "$AAB_URL" -o app.aab
-          curl -sSfL https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar -o bundletool.jar
-          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias clip \
-            -keyalg RSA -keysize 2048 -validity 30 -dname "CN=clip" >/dev/null 2>&1
-          java -jar bundletool.jar build-apks --bundle=app.aab --output=app.apks --mode=universal \
-            --ks=debug.jks --ks-pass=pass:android --ks-key-alias=clip --key-pass=pass:android
-          unzip -o -q app.apks universal.apk && mv universal.apk app.apk && rm -f app.aab app.apks
-          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
-          echo "APP_ID=$("$AAPT2" dump packagename app.apk | tr -d '\r')" >> "$GITHUB_ENV"
+        run: bash scripts/build/aab_to_apk.sh
 
-      # The emulator resolves DNS through the host (-dns-server 127.0.0.1):
-      # dnsmasq answers 0.0.0.0 for analytics hosts, iptables drops their real IPs.
       - name: Block analytics hosts
         env: { HOSTS: "${{ inputs.block_hosts }}" }
-        run: |
-          sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null; }
-          { printf 'listen-address=127.0.0.1\nbind-interfaces\nno-resolv\nserver=8.8.8.8\nserver=1.1.1.1\n'
-            for h in $HOSTS; do printf 'address=/%s/0.0.0.0\naddress=/%s/::\n' "$h" "$h"; done; } | sudo tee /etc/dnsmasq.d/block.conf >/dev/null
-          sudo systemctl restart dnsmasq
-          for h in $HOSTS; do for ip in $(dig +short A "$h" @8.8.8.8 | grep -E '^[0-9.]+$'); do sudo iptables -I OUTPUT -d "$ip" -j REJECT; done; done
+        run: bash scripts/android/block_hosts.sh
 
       - name: Enable KVM
         run: |

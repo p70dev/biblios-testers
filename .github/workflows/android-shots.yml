@@ -1,0 +1,75 @@
+# Google Play screenshots from the Android emulator: the same capture groups as
+# store-shots.yml (iOS), on a phone and a tablet screen. The app comes from a private
+# URL in the CLIP_AAB_URL secret (an EAS store .aab), turned into a universal APK signed
+# with a throwaway debug key. Everything is encrypted with results_public.pem before
+# upload: decrypt with
+#   bash scripts/collect.sh <run id>
+name: Android shots
+
+on:
+  workflow_dispatch:
+    inputs:
+      devices:
+        description: 'JSON list: phone, tablet'
+        default: '["phone", "tablet"]'
+      groups:
+        description: Capture groups, comma-separated
+        default: "bible,looks,player,explore"
+      api:
+        description: Android API level
+        default: "34"
+      block_hosts:
+        description: Hosts the app must not reach, space-separated (analytics; RevenueCat, so the trial gate fails open and lets the app in)
+        default: "app.posthog.com eu.i.posthog.com us.i.posthog.com us-assets.i.posthog.com eu-assets.i.posthog.com api.revenuecat.com api-diagnostics.revenuecat.com api-paywalls.revenuecat.com api-production.8-lives-cat.io"
+
+permissions:
+  contents: read
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(inputs.devices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Universal APK from the .aab
+        env: { AAB_URL: "${{ secrets.CLIP_AAB_URL }}" }
+        run: bash scripts/build/aab_to_apk.sh
+
+      - name: Block analytics hosts
+        env: { HOSTS: "${{ inputs.block_hosts }}" }
+        run: bash scripts/android/block_hosts.sh
+
+      - name: Enable KVM, screen reader
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          python3 -m pip install -q --break-system-packages uiautomator2==3.*
+
+      - name: Emulator + capture
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          DEVICE_NAME: ${{ matrix.device }}
+          GROUPS: ${{ inputs.groups }}
+        with:
+          api-level: ${{ inputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
+          script: |
+            adb install -r -g app.apk
+            python3 captures/biblios/android_shots.py
+
+      - name: Encrypt results
+        if: always()
+        run: bash scripts/encrypt_results.sh "android-${{ matrix.device }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-android-${{ matrix.device }}", path: results.enc/, retention-days: 14 }
