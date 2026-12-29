@@ -5,11 +5,13 @@ screen is read, touched and photographed. Frames are in dp, so the groups' dista
 The screen is read with uiautomator2: plain `uiautomator dump` waits for the screen to be still, and it
 never is while a story plays.
 
-Env: APP_ID (package), DEVICE_NAME ("phone" or "tablet"), GROUPS (comma-separated).
+Env: APP_ID (package), DEVICE_NAME ("phone" or "tablet"), GROUPS (comma-separated),
+STEPS (comma-separated names of the steps to run in those groups; empty runs them all).
 """
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sqlite3
 import subprocess
@@ -17,7 +19,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import uiautomator2
 
@@ -28,6 +30,7 @@ log = logging.getLogger("store-shots")
 # Screen of each device: pixels and density (dpi). 160 dpi is one pixel per dp.
 SCREENS = {"phone": ("1080x2400", 420), "tablet": ("1600x2560", 320)}
 KINDS = {"TextView": "StaticText", "Button": "Button", "EditText": "TextField"}
+STEPS = {name.strip() for name in os.environ.get("STEPS", "").split(",") if name.strip()}
 CTRL_LEFT, KEY_A, KEY_DELETE, KEY_ESCAPE = "113", "29", "67", "111"
 
 
@@ -100,6 +103,12 @@ class AndroidSession(capture.Session):
         remote = "/sdcard/shot.png"
         self.sh(f"screencap -p {remote}")
         return self.run("adb", "pull", remote, str(path)).returncode == 0
+
+    def attempt(self, name: str, step: Callable[[], None]) -> None:
+        """STEPS keeps a run short: a tablet emulator dies after some fifteen minutes of heavy screens."""
+        if STEPS and not name.startswith(("group-", "restart-")) and name not in STEPS:
+            return
+        super().attempt(name, step)
 
     def failed(self, name: str, error: BaseException) -> None:
         """Also keeps the crash log: an app that closes by itself only shows as "cannot tap"."""

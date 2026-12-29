@@ -15,6 +15,9 @@ on:
       groups:
         description: Capture groups, comma-separated
         default: "bible,looks,player,explore"
+      steps:
+        description: Only these steps of the groups, comma-separated (empty runs them all)
+        default: ""
       api:
         description: Android API level
         default: "34"
@@ -55,6 +58,7 @@ jobs:
         env:
           DEVICE_NAME: ${{ matrix.device }}
           GROUPS: ${{ inputs.groups }}
+          STEPS: ${{ inputs.steps }}
         with:
           api-level: ${{ inputs.api }}
           target: google_apis
