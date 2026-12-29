@@ -101,6 +101,12 @@ class AndroidSession(capture.Session):
         self.sh(f"screencap -p {remote}")
         return self.run("adb", "pull", remote, str(path)).returncode == 0
 
+    def failed(self, name: str, error: BaseException) -> None:
+        """Also keeps the crash log: an app that closes by itself only shows as "cannot tap"."""
+        super().failed(name, error)
+        for suffix, flags in (("crash", ("-b", "crash")), ("log", ("-t", "4000"))):
+            (self.out / "failed" / f"{name}-{suffix}.txt").write_text(self.adb("logcat", "-d", *flags), encoding="utf-8")
+
     # ---------- gestures ----------
 
     def _px(self, *points: float) -> str:
