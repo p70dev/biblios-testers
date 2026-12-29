@@ -410,8 +410,11 @@ def g_player(s: Session) -> None:
             s.shot(sid, 4)
             if sid == "C06-insights":  # a phone shows only the verses until the sheet is scrolled
                 width, height = s.screen_points()
-                s.swipe(width // 2, height * 7 // 10, width // 2, height * 3 // 10, 0.6)
-                s.shot("C06b-insights-scrolled", 3)
+                time.sleep(12)  # a slow emulator is still raising the sheet when the first shot is taken
+                for _ in range(2):
+                    s.swipe(width // 2, height * 7 // 10, width // 2, height * 3 // 10, 0.6)
+                    time.sleep(3)
+                s.shot("C06b-insights-scrolled", 10)
             if clip:
                 with s.clip(clip):
                     time.sleep(20)
