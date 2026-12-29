@@ -408,6 +408,10 @@ def g_player(s: Session) -> None:
         def step() -> None:
             s.tap(label)
             s.shot(sid, 4)
+            if sid == "C06-insights":  # a phone shows only the verses until the sheet is scrolled
+                width, height = s.screen_points()
+                s.swipe(width // 2, height * 7 // 10, width // 2, height * 3 // 10, 0.6)
+                s.shot("C06b-insights-scrolled", 3)
             if clip:
                 with s.clip(clip):
                     time.sleep(20)

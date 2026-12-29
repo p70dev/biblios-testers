@@ -84,6 +84,11 @@ def g_bible(s: Session) -> None:
             open_place(s, book)
             s.tap(view)
             s.shot(sid, 7)
+            if sid == "B02-road-genesis":  # the header lets a story card show through: two lower positions to choose from
+                width, height = s.screen_points()
+                for name, part in (("B02d-road-genesis-lower", 0.13), ("B02e-road-genesis-lowest", 0.05)):
+                    s.swipe(width // 2, round(height * 0.45), width // 2, round(height * (0.45 + part)), 1.5)
+                    s.shot(name, 3)
         return step
 
     s.attempt("road-genesis", journey("Genesis", "Road", "B02-road-genesis"))
